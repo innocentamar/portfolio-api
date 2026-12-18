@@ -1,4 +1,7 @@
 ﻿using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
 using MailKit.Net.Smtp;
 using MailKit.Security;
 using Microsoft.Extensions.Options;
@@ -10,14 +13,22 @@ namespace PortfolioAPI.Services
     public class EmailService
     {
         private readonly SmtpSettings _smtpSettings;
+        private readonly IConfiguration _configuration;
+        private readonly IHttpClientFactory _httpClientFactory;
 
-        public EmailService(IOptions<SmtpSettings> smtpSettings)
+        public EmailService(
+            IOptions<SmtpSettings> smtpSettings,
+            IConfiguration configuration,
+            IHttpClientFactory httpClientFactory)
         {
             _smtpSettings = smtpSettings.Value;
+            _configuration = configuration;
+            _httpClientFactory = httpClientFactory;
         }
 
         /// <summary>
         /// Sends a styled HTML notification to Amar and a styled HTML acknowledgment to the visitor.
+        /// Prefers HTTPS port 443 transports (Webhook / Brevo) on cloud hosts like Render where SMTP ports are blocked.
         /// </summary>
         public async Task SendContactEmailsAsync(string name, string email, string message)
         {
@@ -25,36 +36,151 @@ namespace PortfolioAPI.Services
                 ? _smtpSettings.Email
                 : _smtpSettings.RecipientEmail;
 
-            var ownerMessage = BuildOwnerNotificationEmail(name, email, message, ownerRecipient);
-            var ackMessage = BuildVisitorAcknowledgmentEmail(name, email, message);
+            var ownerSubject = $"[Portfolio Inquiry] New message from {name}";
+            var ownerHtml = BuildOwnerHtml(name, email, message);
+            var ownerText = $"New Portfolio Inquiry\n\nFrom: {name} ({email})\n\nMessage:\n{message}";
+
+            var ackSubject = "Thanks for contacting Amar Sharma — Message Received";
+            var ackHtml = BuildVisitorHtml(name, message);
+            var ackText = $"Hi {name},\n\nThank you for reaching out via my portfolio! I have received your message and will reply shortly.\n\nYour message:\n{message}\n\nBest regards,\nAmar Sharma";
+
+            // 1. HTTPS Webhook transport (e.g., Google Apps Script Web App over port 443)
+            var webhookUrl = _configuration["EmailWebhook:Url"];
+            if (!string.IsNullOrWhiteSpace(webhookUrl))
+            {
+                await SendViaWebhookAsync(
+                    webhookUrl,
+                    _configuration["EmailWebhook:Secret"] ?? string.Empty,
+                    ownerRecipient,
+                    ownerSubject,
+                    ownerHtml,
+                    email,
+                    ackSubject,
+                    ackHtml,
+                    name);
+                return;
+            }
+
+            // 2. Brevo HTTPS REST API transport (port 443)
+            var brevoKey = _configuration["Brevo:ApiKey"];
+            if (!string.IsNullOrWhiteSpace(brevoKey))
+            {
+                var senderEmail = _configuration["Brevo:SenderEmail"] ?? _smtpSettings.Email;
+                await SendViaBrevoAsync(brevoKey, senderEmail, ownerRecipient, ownerSubject, ownerHtml, email, name);
+                await SendViaBrevoAsync(brevoKey, senderEmail, email, ackSubject, ackHtml, ownerRecipient, "Amar Sharma");
+                return;
+            }
+
+            // 3. Fallback: SMTP (for local development; 8s timeout prevents 2-minute hangs)
+            await SendViaSmtpAsync(ownerRecipient, name, email, ownerSubject, ownerHtml, ownerText, ackSubject, ackHtml, ackText);
+        }
+
+        private async Task SendViaWebhookAsync(
+            string webhookUrl,
+            string secret,
+            string ownerEmail,
+            string ownerSubject,
+            string ownerHtml,
+            string visitorEmail,
+            string ackSubject,
+            string ackHtml,
+            string visitorName)
+        {
+            var client = _httpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(10);
+
+            var payload = new
+            {
+                secret,
+                ownerEmail,
+                ownerSubject,
+                ownerHtml,
+                visitorEmail,
+                visitorName,
+                ackSubject,
+                ackHtml
+            };
+
+            using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+            using var response = await client.PostAsync(webhookUrl, content);
+            response.EnsureSuccessStatusCode();
+        }
+
+        private async Task SendViaBrevoAsync(
+            string apiKey,
+            string senderEmail,
+            string toEmail,
+            string subject,
+            string htmlContent,
+            string replyToEmail,
+            string replyToName)
+        {
+            var client = _httpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(10);
+
+            var payload = new
+            {
+                sender = new { name = "Amar Sharma Portfolio", email = senderEmail },
+                to = new[] { new { email = toEmail } },
+                replyTo = new { email = replyToEmail, name = replyToName },
+                subject,
+                htmlContent
+            };
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.brevo.com/v3/smtp/email");
+            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            req.Headers.Add("api-key", apiKey);
+            req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+
+            using var response = await client.SendAsync(req);
+            response.EnsureSuccessStatusCode();
+        }
+
+        private async Task SendViaSmtpAsync(
+            string ownerRecipient,
+            string visitorName,
+            string visitorEmail,
+            string ownerSubject,
+            string ownerHtml,
+            string ownerText,
+            string ackSubject,
+            string ackHtml,
+            string ackText)
+        {
+            var ownerMime = new MimeMessage();
+            ownerMime.From.Add(new MailboxAddress("Portfolio Notification", _smtpSettings.Email));
+            ownerMime.To.Add(new MailboxAddress("Amar Sharma", ownerRecipient));
+            ownerMime.ReplyTo.Add(new MailboxAddress(visitorName, visitorEmail));
+            ownerMime.Subject = ownerSubject;
+            ownerMime.Body = new BodyBuilder { TextBody = ownerText, HtmlBody = ownerHtml }.ToMessageBody();
+
+            var ackMime = new MimeMessage();
+            ackMime.From.Add(new MailboxAddress("Amar Sharma", _smtpSettings.Email));
+            ackMime.To.Add(new MailboxAddress(visitorName, visitorEmail));
+            if (!string.IsNullOrWhiteSpace(_smtpSettings.RecipientEmail))
+            {
+                ackMime.ReplyTo.Add(new MailboxAddress("Amar Sharma", _smtpSettings.RecipientEmail));
+            }
+            ackMime.Subject = ackSubject;
+            ackMime.Body = new BodyBuilder { TextBody = ackText, HtmlBody = ackHtml }.ToMessageBody();
 
             using var client = new SmtpClient();
+            client.Timeout = 8000;
             await client.ConnectAsync(_smtpSettings.Host, _smtpSettings.Port, SecureSocketOptions.StartTls);
             await client.AuthenticateAsync(_smtpSettings.Email, _smtpSettings.Password);
-
-            await client.SendAsync(ownerMessage);
-            await client.SendAsync(ackMessage);
-
+            await client.SendAsync(ownerMime);
+            await client.SendAsync(ackMime);
             await client.DisconnectAsync(true);
         }
 
-        private MimeMessage BuildOwnerNotificationEmail(string name, string email, string message, string ownerRecipient)
+        private static string BuildOwnerHtml(string name, string email, string message)
         {
             var safeName = WebUtility.HtmlEncode(name);
             var safeEmail = WebUtility.HtmlEncode(email);
             var safeMessage = WebUtility.HtmlEncode(message).Replace("\n", "<br/>");
             var timestamp = DateTime.UtcNow.ToString("dd MMM yyyy, HH:mm 'UTC'");
 
-            var mime = new MimeMessage();
-            mime.From.Add(new MailboxAddress("Portfolio Notification", _smtpSettings.Email));
-            mime.To.Add(new MailboxAddress("Amar Sharma", ownerRecipient));
-            mime.ReplyTo.Add(new MailboxAddress(name, email));
-            mime.Subject = $"[Portfolio Inquiry] New message from {name}";
-
-            var builder = new BodyBuilder
-            {
-                TextBody = $"New Portfolio Inquiry\n\nFrom: {name} ({email})\nTime: {timestamp}\n\nMessage:\n{message}",
-                HtmlBody = $@"
+            return $@"
 <!DOCTYPE html>
 <html>
 <body style=""margin:0;padding:0;background:#FAF1E6;font-family:Arial,Helvetica,sans-serif;color:#1E2923;"">
@@ -99,7 +225,7 @@ namespace PortfolioAPI.Services
           </tr>
           <tr>
             <td style=""padding:14px 28px;background:#E4EFE7;color:#4A5D52;font-size:12px;text-align:center;"">
-              Saved to PostgreSQL (portfolio_db) • Amar Sharma Portfolio API
+              Saved to Neon PostgreSQL • Amar Sharma Portfolio API
             </td>
           </tr>
         </table>
@@ -107,31 +233,15 @@ namespace PortfolioAPI.Services
     </tr>
   </table>
 </body>
-</html>"
-            };
-
-            mime.Body = builder.ToMessageBody();
-            return mime;
+</html>";
         }
 
-        private MimeMessage BuildVisitorAcknowledgmentEmail(string name, string email, string message)
+        private static string BuildVisitorHtml(string name, string message)
         {
             var safeName = WebUtility.HtmlEncode(name);
             var safeMessage = WebUtility.HtmlEncode(message).Replace("\n", "<br/>");
 
-            var mime = new MimeMessage();
-            mime.From.Add(new MailboxAddress("Amar Sharma", _smtpSettings.Email));
-            mime.To.Add(new MailboxAddress(name, email));
-            if (!string.IsNullOrWhiteSpace(_smtpSettings.RecipientEmail))
-            {
-                mime.ReplyTo.Add(new MailboxAddress("Amar Sharma", _smtpSettings.RecipientEmail));
-            }
-            mime.Subject = "Thanks for contacting Amar Sharma — Message Received";
-
-            var builder = new BodyBuilder
-            {
-                TextBody = $"Hi {name},\n\nThank you for reaching out via my portfolio! I have received your message and will reply shortly.\n\nYour message:\n{message}\n\nBest regards,\nAmar Sharma\nFull Stack .NET & Angular Engineer | Berlin, Germany\nhttps://www.linkedin.com/in/amar-sharma-software-engineer/",
-                HtmlBody = $@"
+            return $@"
 <!DOCTYPE html>
 <html>
 <body style=""margin:0;padding:0;background:#FAF1E6;font-family:Arial,Helvetica,sans-serif;color:#1E2923;"">
@@ -190,11 +300,7 @@ namespace PortfolioAPI.Services
     </tr>
   </table>
 </body>
-</html>"
-            };
-
-            mime.Body = builder.ToMessageBody();
-            return mime;
+</html>";
         }
     }
 }
