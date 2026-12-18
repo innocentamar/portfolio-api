@@ -1,0 +1,27 @@
+name: Keep Render API Warm
+
+on:
+  schedule:
+    # Every 10 minutes between 06:00 and 19:59 UTC (07:00-21:00 CET / 08:00-22:00 CEST)
+    # Keeps Render awake during active daytime recruiting hours (~434 hrs/mo of 750 shared free hrs)
+    - cron: '4,14,24,34,44,54 6-19 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: render-keep-alive
+  cancel-in-progress: true
+
+jobs:
+  ping-health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Ping Portfolio API health endpoint
+        run: |
+          STATUS=$(curl -sS -o /tmp/health.json -w "%{http_code}" \
+            --connect-timeout 15 --max-time 90 --retry 2 --retry-delay 5 \
+            "https://portfolio-api-q8zd.onrender.com/api/health")
+          echo "HTTP Status: $STATUS"
+          cat /tmp/health.json
+          echo ""
+          test "$STATUS" = "200"
