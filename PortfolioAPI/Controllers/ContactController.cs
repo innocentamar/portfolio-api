@@ -1,8 +1,8 @@
 ﻿using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using PortfolioAPI.Data;
 using PortfolioAPI.Models;
 using PortfolioAPI.Services;
-using Microsoft.AspNetCore.RateLimiting;
 
 namespace PortfolioAPI.Controllers
 {
@@ -13,37 +13,71 @@ namespace PortfolioAPI.Controllers
     {
         private readonly AppDbContext _context;
         private readonly EmailService _emailService;
+        private readonly ILogger<ContactController> _logger;
 
-        // Single constructor with dependency injection
-        public ContactController(AppDbContext context, EmailService emailService)
+        public ContactController(
+            AppDbContext context,
+            EmailService emailService,
+            ILogger<ContactController> logger)
         {
             _context = context;
             _emailService = emailService;
+            _logger = logger;
         }
 
         [HttpPost]
-        public async Task<IActionResult> SendMessage(ContactMessageDto dto)
+        public async Task<IActionResult> SendMessage([FromBody] ContactMessageDto dto)
         {
+            var trimmedName = dto.Name?.Trim() ?? string.Empty;
+            var trimmedEmail = dto.Email?.Trim() ?? string.Empty;
+            var trimmedMessage = dto.Message?.Trim() ?? string.Empty;
+
+            if (trimmedName.Length < 2)
+            {
+                return BadRequest(new
+                {
+                    errors = new { Name = new[] { "Name must be at least 2 characters." } }
+                });
+            }
+
+            if (trimmedMessage.Length < 10)
+            {
+                return BadRequest(new
+                {
+                    errors = new { Message = new[] { "Short messages are not allowed. Please write at least 10 characters." } }
+                });
+            }
+
             var message = new ContactMessage
             {
-                Name = dto.Name,
-                Email = dto.Email,
-                Message = dto.Message,
+                Name = trimmedName,
+                Email = trimmedEmail,
+                Message = trimmedMessage,
                 CreatedAt = DateTime.UtcNow
             };
-            // Save message to database
+
             _context.ContactMessages.Add(message);
             await _context.SaveChangesAsync();
 
-            // Send email notification
-            await _emailService.SendEmail(dto.Name, dto.Email, dto.Message);
+            try
+            {
+                await _emailService.SendContactEmailsAsync(trimmedName, trimmedEmail, trimmedMessage);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Contact message saved to DB (Id {Id}), but SMTP delivery failed.", message.Id);
+                return Ok(new
+                {
+                    message = "Message saved successfully (email notification delayed)",
+                    emailSent = false
+                });
+            }
 
-            return Ok(new { message = "Message received successfully" });
+            return Ok(new
+            {
+                message = "Message received successfully",
+                emailSent = true
+            });
         }
-
-
-        
-       
-        
     }
 }

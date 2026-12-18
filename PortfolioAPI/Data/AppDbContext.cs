@@ -11,5 +11,9 @@ namespace PortfolioAPI.Data
         }
 
         public DbSet<ContactMessage> ContactMessages { get; set; }
+
+        public DbSet<SiteStats> SiteStats { get; set; }
+
+        public DbSet<VisitorLog> VisitorLogs { get; set; }
     }
 }

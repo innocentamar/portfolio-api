@@ -9,3 +9,9 @@ obj/
 
 # Logs
 *.log
+
+# Environment secrets
+.env
+.env.*
+.neon
+node_modules/

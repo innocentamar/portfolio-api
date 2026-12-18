@@ -49,6 +49,65 @@ namespace PortfolioAPI.Migrations
 
                     b.ToTable("ContactMessages");
                 });
+
+            modelBuilder.Entity("PortfolioAPI.Models.SiteStats", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("LastVisitAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastVisitorCity")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("LastVisitorCountry")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("LastVisitorIp")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<long>("TotalVisits")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("SiteStats");
+                });
+
+            modelBuilder.Entity("PortfolioAPI.Models.VisitorLog", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("City")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Country")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("MaskedIp")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("VisitedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("VisitorLogs");
+                });
 #pragma warning restore 612, 618
         }
     }

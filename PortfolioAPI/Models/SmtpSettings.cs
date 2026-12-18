@@ -2,11 +2,13 @@
 {
     public class SmtpSettings
     {
-        public string Email { get; set; }
+        public string Email { get; set; } = string.Empty;
 
-        public string Password { get; set; }
+        public string RecipientEmail { get; set; } = string.Empty;
 
-        public string Host { get; set; }
+        public string Password { get; set; } = string.Empty;
+
+        public string Host { get; set; } = string.Empty;
 
         public int Port { get; set; }
     }
