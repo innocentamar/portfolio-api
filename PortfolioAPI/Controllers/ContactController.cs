@@ -28,24 +28,12 @@ namespace PortfolioAPI.Controllers
         [HttpPost]
         public async Task<IActionResult> SendMessage([FromBody] ContactMessageDto dto)
         {
-            var trimmedName = dto.Name?.Trim() ?? string.Empty;
-            var trimmedEmail = dto.Email?.Trim() ?? string.Empty;
-            var trimmedMessage = dto.Message?.Trim() ?? string.Empty;
+            var (isValid, trimmedName, trimmedEmail, trimmedMessage, errorResult) =
+                ContactValidationHelper.ValidateAndTrim(dto);
 
-            if (trimmedName.Length < 2)
+            if (!isValid && errorResult != null)
             {
-                return BadRequest(new
-                {
-                    errors = new { Name = new[] { "Name must be at least 2 characters." } }
-                });
-            }
-
-            if (trimmedMessage.Length < 10)
-            {
-                return BadRequest(new
-                {
-                    errors = new { Message = new[] { "Short messages are not allowed. Please write at least 10 characters." } }
-                });
+                return errorResult;
             }
 
             var message = new ContactMessage
